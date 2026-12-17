@@ -23,6 +23,9 @@ let sortState = {
     offline: { field: 'last_seen', order: 'desc' }
 };
 let searchTerm = '';
+let refreshPending = false;
+let deviceChangeCounter = 0;
+const pendingDeviceChanges = new Set();
 
 const urlParams = new URLSearchParams(window.location.search);
 const highlightDevice = urlParams.get('highlight');
@@ -77,9 +80,22 @@ settingsModal.querySelectorAll('.settingsOption').forEach(element => {
 })();
 
 async function updateDeviceList() {
+    // Wait for device changes that are still being sent, so the fetched list already contains them
+    await Promise.allSettled(pendingDeviceChanges);
+    const changeCounterBefore = deviceChangeCounter;
+
     const res = await fetch('/api/device?if='+selectedInterface);
     if(res.ok) {
-        devices = await res.json();
+        const newDevices = await res.json();
+
+        // Re-rendering while a name is being edited would discard the typed text, and a device changed
+        // during the request would be shown with its old values. Refresh again once that is done instead.
+        if(isEditingDeviceName() || deviceChangeCounter != changeCounterBefore) {
+            refreshPending = true;
+            return;
+        }
+        refreshPending = false;
+        devices = newDevices;
 
         applySortToDevices('online');
         applySortToDevices('offline');
@@ -172,15 +188,36 @@ addDeviceForm.addEventListener('input', () => {
 });
 
 async function updateDevice(device, method) {
-    const res = await fetch('/api/device', {
+    deviceChangeCounter++;
+    const request = fetch('/api/device', {
         method: method,
         headers: {
             'Content-Type': 'application/json'
         },
         body: JSON.stringify(device)
     });
-    if(!res.ok) throw new Error('Unable to update device.');
+    pendingDeviceChanges.add(request);
+    try {
+        const res = await request;
+        if(!res.ok) throw new Error('Unable to update device.');
+    } finally {
+        pendingDeviceChanges.delete(request);
+        runPendingRefresh();
+    }
 }
+
+function isEditingDeviceName() {
+    const element = document.activeElement;
+    return element?.classList.contains('name') && element.closest('.device') != null;
+}
+
+function runPendingRefresh() {
+    if(refreshPending && !isEditingDeviceName()) updateDeviceList();
+}
+
+// Catch up on refreshes that were skipped while a device name was being edited
+tableOnline.addEventListener('focusout', runPendingRefresh);
+tableOffline.addEventListener('focusout', runPendingRefresh);
 
 inputDevicesUpload.addEventListener('change', async () => {
     const formData = new FormData();
