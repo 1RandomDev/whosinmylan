@@ -7,7 +7,20 @@ require('dotenv').config({ quiet: true });
 
 class Main {
     async updateDeviceList(interfaceFilter) {
-        const savedDevices = this.database.getAllDevices();
+        if(this.runningScan) {
+            console.log('Scan already in progress, waiting for it to finish...');
+            return this.runningScan;
+        }
+
+        this.runningScan = this.scanInterfaces(interfaceFilter);
+        try {
+            return await this.runningScan;
+        } finally {
+            this.runningScan = null;
+        }
+    }
+
+    async scanInterfaces(interfaceFilter) {
         let foundDevices = [], newDeviceCount = 0;
 
         for(let curInterface of this.config.interfaces) {
@@ -20,7 +33,8 @@ class Main {
                 console.error(`Error while scanning interface ${curInterface}: ${err}`);
                 return;
             }
-        
+
+            const savedDevices = this.database.getAllDevices();
             foundDevices.forEach(async foundDevice => {
                 const savedDevice = savedDevices.find(dev => dev.if == curInterface && dev.mac == foundDevice.mac);
                 if(savedDevice) {
